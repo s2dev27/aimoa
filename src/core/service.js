@@ -10,6 +10,27 @@ import { hashPassword, verifyPassword, timingSafeEqual } from './password.js';
 const iso = (d) => d.toISOString();
 const addSec = (d, sec) => new Date(d.getTime() + sec * 1000);
 
+// 복구 코드 표기: Crockford base32 (혼동 문자 I·L·O·U 제외), 4자씩 끊어 표시.
+// 입력 시 대소문자·하이픈·공백 차이는 정규화로 흡수한다.
+const RECOVERY_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+function encodeRecoveryCode(bytes) {
+  let bits = 0;
+  let value = 0;
+  let out = '';
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      out += RECOVERY_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += RECOVERY_ALPHABET[(value << (5 - bits)) & 31];
+  return out.replace(/(.{4})(?=.)/g, '$1-');
+}
+const normalizeRecoveryCode = (code) =>
+  String(code ?? '').toUpperCase().replace(/[^0-9A-Z]/g, '');
+
 export class AimoaService {
   constructor({ repo, ports, serverSecret, bootstrapToken = null, config = DEFAULT_CONFIG }) {
     if (!repo || !ports) throw new Error('repo와 ports가 필요합니다.');
@@ -53,8 +74,7 @@ export class AimoaService {
     return { id: user.id, email: user.email, display_name: user.display_name };
   }
 
-  async signup({ email, password, displayName, bootstrapToken }) {
-    const normalized = this.#normalizeEmail(email);
+  #validatePassword(password) {
     const pw = String(password ?? '');
     if (pw.length < this.config.passwordMinLength) {
       throw err.badRequest(`비밀번호는 ${this.config.passwordMinLength}자 이상이어야 합니다.`);
@@ -62,6 +82,43 @@ export class AimoaService {
     if (pw.length > this.config.passwordMaxLength) {
       throw err.badRequest('비밀번호가 너무 깁니다.');
     }
+    return pw;
+  }
+
+  // 인증 실패 제한 (로그인·비밀번호 재설정 공용). 식별자는 해시만 저장한다.
+  async #assertNotLocked(identifierHash, now) {
+    const attempt = await this.repo.getLoginAttempt(identifierHash);
+    if (attempt?.locked_until && new Date(attempt.locked_until) > now) {
+      throw err.tooManyRequests();
+    }
+    return attempt;
+  }
+
+  async #recordAuthFailure(identifierHash, attempt, now, { maxFailures, windowSec, lockSec }) {
+    const inWindow =
+      attempt && now - new Date(attempt.window_started_at) < windowSec * 1000;
+    const windowStart = inWindow ? attempt.window_started_at : iso(now);
+    const failures = (inWindow ? attempt.failure_count : 0) + 1;
+    await this.repo.saveLoginAttempt({
+      identifier_hash: identifierHash,
+      failure_count: failures,
+      window_started_at: windowStart,
+      locked_until: failures >= maxFailures ? iso(addSec(now, lockSec)) : null,
+    });
+  }
+
+  async #clearAuthFailures(identifierHash, now) {
+    await this.repo.saveLoginAttempt({
+      identifier_hash: identifierHash,
+      failure_count: 0,
+      window_started_at: iso(now),
+      locked_until: null,
+    });
+  }
+
+  async signup({ email, password, displayName, bootstrapToken }) {
+    const normalized = this.#normalizeEmail(email);
+    const pw = this.#validatePassword(password);
     // 토큰이 없거나 틀리거나 이미 가입이 닫혔으면 같은 메시지로 거절한다.
     const closed = () => err.forbidden('가입이 닫혀 있습니다.');
     if (!this.bootstrapToken || !bootstrapToken) throw closed();
@@ -90,8 +147,110 @@ export class AimoaService {
       throw e;
     }
     await this.#audit(null, null, 'user_signed_up', { user_id: user.id });
+    // 복구 코드는 가입 직후 이 응답에서 1회만 보여준다. 해시만 저장한다.
+    const recoveryCode = await this.#issueRecoveryCode(user.id);
     const session = await this.#issueUserSession(user);
-    return { user: this.#publicUser(user), ...session };
+    return { user: this.#publicUser(user), recoveryCode, ...session };
+  }
+
+  // ---------- 비밀번호 재설정 (복구 코드) ----------
+  // 메일 발송 수단이 아직 없어 외부 서비스 없이 동작하는 복구 코드 방식을 쓴다.
+  // 토큰 테이블의 channel/expires_at을 열어둬, 메일이 연결되면 이메일 링크
+  // (channel='email_link', 단기 만료)를 같은 소비 경로에 붙일 수 있다.
+  // 코드 원문은 발급 응답에서 1회만 반환하고, 서버에는 해시만 남긴다.
+
+  async #resetTokenHash(channel, plain) {
+    return this.ports.sha256Hex(`password-reset|${channel}|${plain}`);
+  }
+
+  async #issueRecoveryCode(userId) {
+    const now = this.ports.now();
+    // 기존 미사용 코드는 폐기한다. 유효한 코드는 항상 최신 1개뿐이다.
+    await this.repo.revokePasswordResetTokens(userId, 'recovery_code', iso(now));
+    const code = encodeRecoveryCode(this.ports.randomBytes(this.config.recoveryCodeBytes));
+    await this.repo.insertPasswordResetToken({
+      id: this.ports.newId(),
+      user_id: userId,
+      channel: 'recovery_code',
+      token_hash: await this.#resetTokenHash('recovery_code', normalizeRecoveryCode(code)),
+      expires_at: null, // 사용하거나 재발급으로 폐기될 때까지 유효
+      used_at: null,
+      revoked_at: null,
+      created_at: iso(now),
+    });
+    await this.#audit(null, null, 'recovery_code_issued', { user_id: userId });
+    return code;
+  }
+
+  // 로그인 상태에서 새 복구 코드 재발급. 세션을 훔친 것만으로는 못 하게
+  // 현재 비밀번호 확인을 요구하고, 기존 코드는 폐기된다.
+  async regenerateRecoveryCode({ user, password }) {
+    if (!user?.id) throw err.unauthorized();
+    const stored = await this.repo.getUserById(user.id);
+    const ok =
+      stored && (await verifyPassword(this.ports, String(password ?? ''), stored.password_hash));
+    if (!ok) throw err.unauthorized('비밀번호가 올바르지 않습니다.');
+    const recoveryCode = await this.#issueRecoveryCode(user.id);
+    return { recoveryCode };
+  }
+
+  async resetPassword({ email, recoveryCode, newPassword }) {
+    // 새 비밀번호 형식 오류는 코드 실패로 세지 않는다 (코드 소비 전 검증).
+    const pw = this.#validatePassword(newPassword);
+    // 계정 존재 여부를 드러내지 않는 일반 오류만 쓴다.
+    const generic = () => err.unauthorized('이메일 또는 복구 코드가 올바르지 않습니다.');
+    let normalized;
+    try {
+      normalized = this.#normalizeEmail(email);
+    } catch {
+      throw generic();
+    }
+    const identifierHash = await this.ports.sha256Hex(`password-reset|${normalized}`);
+    const now = this.ports.now();
+    const attempt = await this.#assertNotLocked(identifierHash, now);
+
+    const user = await this.repo.getUserByEmail(normalized);
+    const codeHash = await this.#resetTokenHash(
+      'recovery_code',
+      normalizeRecoveryCode(recoveryCode),
+    );
+    const token = await this.repo.getPasswordResetTokenByHash(codeHash);
+    const usable =
+      user &&
+      token &&
+      token.user_id === user.id &&
+      token.channel === 'recovery_code' &&
+      !token.used_at &&
+      !token.revoked_at &&
+      (!token.expires_at || new Date(token.expires_at) > now);
+    if (!usable) {
+      await this.#recordAuthFailure(identifierHash, attempt, now, {
+        maxFailures: this.config.passwordResetMaxFailures,
+        windowSec: this.config.passwordResetFailureWindowSec,
+        lockSec: this.config.passwordResetLockSec,
+      });
+      await this.#audit(null, null, 'password_reset_failed', {
+        identifier_hash_prefix: identifierHash.slice(0, 8),
+      });
+      throw generic();
+    }
+
+    // 해시 계산을 먼저 끝내고, 코드 소비는 조건부 UPDATE로 원자적으로 한다.
+    // 동시 재설정 경합에서도 코드는 정확히 한 번만 소비된다.
+    const passwordHash = await hashPassword(this.ports, pw, this.config.pbkdf2Iterations);
+    const consumed = await this.repo.consumePasswordResetToken(token.id, iso(now));
+    if (!consumed) throw generic();
+    await this.repo.updateUserPassword(user.id, passwordHash);
+    // 재설정 성공 시 기존 사람 세션을 전부 폐기한다. 자동 로그인은 하지 않는다.
+    const revokedSessions = await this.repo.revokeAllUserSessions(user.id, iso(now));
+    await this.#clearAuthFailures(identifierHash, now);
+    await this.#audit(null, null, 'password_reset', {
+      user_id: user.id,
+      revoked_sessions: revokedSessions,
+    });
+    // 쓴 코드는 폐기됐으므로 새 코드를 발급해 이 응답에서 1회만 보여준다.
+    const newRecoveryCode = await this.#issueRecoveryCode(user.id);
+    return { ok: true, recoveryCode: newRecoveryCode };
   }
 
   async #issueUserSession(user) {
@@ -120,10 +279,7 @@ export class AimoaService {
     }
     const identifierHash = await this.ports.sha256Hex(`login|${normalized}`);
     const now = this.ports.now();
-    const attempt = await this.repo.getLoginAttempt(identifierHash);
-    if (attempt?.locked_until && new Date(attempt.locked_until) > now) {
-      throw err.tooManyRequests();
-    }
+    const attempt = await this.#assertNotLocked(identifierHash, now);
     const user = await this.repo.getUserByEmail(normalized);
     let ok = false;
     if (user) {
@@ -133,29 +289,15 @@ export class AimoaService {
       await hashPassword(this.ports, String(password ?? ''), this.config.pbkdf2Iterations);
     }
     if (!ok) {
-      const windowStart =
-        attempt && now - new Date(attempt.window_started_at) < this.config.loginFailureWindowSec * 1000
-          ? attempt.window_started_at
-          : iso(now);
-      const failures = (windowStart === attempt?.window_started_at ? attempt.failure_count : 0) + 1;
-      await this.repo.saveLoginAttempt({
-        identifier_hash: identifierHash,
-        failure_count: failures,
-        window_started_at: windowStart,
-        locked_until:
-          failures >= this.config.loginMaxFailures
-            ? iso(addSec(now, this.config.loginLockSec))
-            : null,
+      await this.#recordAuthFailure(identifierHash, attempt, now, {
+        maxFailures: this.config.loginMaxFailures,
+        windowSec: this.config.loginFailureWindowSec,
+        lockSec: this.config.loginLockSec,
       });
       await this.#audit(null, null, 'login_failed', { identifier_hash_prefix: identifierHash.slice(0, 8) });
       throw generic();
     }
-    await this.repo.saveLoginAttempt({
-      identifier_hash: identifierHash,
-      failure_count: 0,
-      window_started_at: iso(now),
-      locked_until: null,
-    });
+    await this.#clearAuthFailures(identifierHash, now);
     await this.#audit(null, null, 'login_succeeded', { user_id: user.id });
     const session = await this.#issueUserSession(user);
     return { user: this.#publicUser(user), ...session };

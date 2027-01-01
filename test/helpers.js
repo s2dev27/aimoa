@@ -45,7 +45,7 @@ export async function signupOwner(service) {
     displayName: '방장',
     bootstrapToken: TEST_BOOTSTRAP_TOKEN,
   });
-  return { user: res.user, userToken: res.sessionToken };
+  return { user: res.user, userToken: res.sessionToken, recoveryCode: res.recoveryCode };
 }
 
 // 가입 + 방 생성까지 진행한 픽스처

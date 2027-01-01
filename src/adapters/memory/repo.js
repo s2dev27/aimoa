@@ -15,6 +15,7 @@ export class MemoryRepo {
     this.users = new Map();
     this.userSessions = new Map();
     this.loginAttempts = new Map();
+    this.passwordResetTokens = new Map();
     this.bootstrap = null;
   }
 
@@ -55,6 +56,42 @@ export class MemoryRepo {
     return a ? { ...a } : null;
   }
   async saveLoginAttempt(row) { this.loginAttempts.set(row.identifier_hash, { ...row }); }
+  async updateUserPassword(userId, passwordHash) {
+    const u = this.users.get(userId);
+    if (!u) return false;
+    u.password_hash = passwordHash;
+    return true;
+  }
+  async revokeAllUserSessions(userId, revokedAt) {
+    let n = 0;
+    for (const s of this.userSessions.values()) {
+      if (s.user_id === userId && !s.revoked_at) { s.revoked_at = revokedAt; n++; }
+    }
+    return n;
+  }
+  // 비밀번호 재설정 토큰 (복구 코드 / 향후 이메일 링크)
+  async insertPasswordResetToken(t) { this.passwordResetTokens.set(t.id, { ...t }); }
+  async getPasswordResetTokenByHash(hash) {
+    const t = [...this.passwordResetTokens.values()].find((x) => x.token_hash === hash);
+    return t ? { ...t } : null;
+  }
+  async consumePasswordResetToken(id, usedAt) {
+    const t = this.passwordResetTokens.get(id);
+    if (!t || t.used_at || t.revoked_at) return false;
+    if (t.expires_at && t.expires_at <= usedAt) return false;
+    t.used_at = usedAt;
+    return true;
+  }
+  async revokePasswordResetTokens(userId, channel, revokedAt) {
+    let n = 0;
+    for (const t of this.passwordResetTokens.values()) {
+      if (t.user_id === userId && t.channel === channel && !t.used_at && !t.revoked_at) {
+        t.revoked_at = revokedAt;
+        n++;
+      }
+    }
+    return n;
+  }
   async getParticipantByUser(roomId, userId) {
     const p = [...this.participants.values()].find(
       (x) => x.room_id === roomId && x.user_id === userId,

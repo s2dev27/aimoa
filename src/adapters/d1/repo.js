@@ -216,6 +216,48 @@ export class D1Repo {
       .bind(row.identifier_hash, row.failure_count, row.window_started_at, row.locked_until ?? null)
       .run();
   }
+  async updateUserPassword(userId, passwordHash) {
+    const res = await this.db
+      .prepare('UPDATE users SET password_hash = ? WHERE id = ?')
+      .bind(passwordHash, userId)
+      .run();
+    return (res.meta?.changes ?? 0) > 0;
+  }
+  async revokeAllUserSessions(userId, revokedAt) {
+    const res = await this.db
+      .prepare(
+        'UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL',
+      )
+      .bind(revokedAt, userId)
+      .run();
+    return res.meta?.changes ?? 0;
+  }
+  // 비밀번호 재설정 토큰 (복구 코드 / 향후 이메일 링크)
+  async insertPasswordResetToken(t) { await this.#insert('password_reset_tokens', t); }
+  async getPasswordResetTokenByHash(hash) {
+    return this.#first('SELECT * FROM password_reset_tokens WHERE token_hash = ?', [hash]);
+  }
+  async consumePasswordResetToken(id, usedAt) {
+    const res = await this.db
+      .prepare(
+        `UPDATE password_reset_tokens SET used_at = ?
+         WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL
+           AND (expires_at IS NULL OR expires_at > ?)`,
+      )
+      .bind(usedAt, id, usedAt)
+      .run();
+    return (res.meta?.changes ?? 0) > 0;
+  }
+  async revokePasswordResetTokens(userId, channel, revokedAt) {
+    const res = await this.db
+      .prepare(
+        `UPDATE password_reset_tokens SET revoked_at = ?
+         WHERE user_id = ? AND channel = ? AND used_at IS NULL AND revoked_at IS NULL`,
+      )
+      .bind(revokedAt, userId, channel)
+      .run();
+    return res.meta?.changes ?? 0;
+  }
   async getParticipantByUser(roomId, userId) {
     return this.#first('SELECT * FROM participants WHERE room_id = ? AND user_id = ?', [
       roomId,

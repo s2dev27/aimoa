@@ -27,4 +27,9 @@ export const DEFAULT_CONFIG = Object.freeze({
   loginMaxFailures: 5, // 창 안에서 이만큼 실패하면 잠금
   loginFailureWindowSec: 900, // 15분
   loginLockSec: 900, // 15분 잠금
+  // 비밀번호 재설정 (복구 코드). 실패 제한은 로그인과 같은 수준으로 둔다.
+  recoveryCodeBytes: 20, // 160비트 난수 → base32 32자
+  passwordResetMaxFailures: 5,
+  passwordResetFailureWindowSec: 900,
+  passwordResetLockSec: 900,
 });

@@ -7,6 +7,8 @@ import {
   errorPage,
   loginPage,
   signupPage,
+  resetPasswordPage,
+  recoveryCodePage,
   homePage,
   humanRoomPage,
 } from './pages.js';
@@ -90,8 +92,12 @@ export function createApp(service) {
     const path = url.pathname;
     const method = request.method.toUpperCase();
     try {
-      // 쿠키 인증 POST의 교차 출처 요청 차단 (SameSite=Lax에 더한 방어)
-      if (method === 'POST' && cookieValue(request, USER_COOKIE)) {
+      // 쿠키 인증 POST와 인증 폼 POST의 교차 출처 요청 차단 (SameSite=Lax에 더한 방어)
+      if (
+        method === 'POST' &&
+        (cookieValue(request, USER_COOKIE) ||
+          ['/login', '/signup', '/reset-password'].includes(path))
+      ) {
         const origin = request.headers.get('Origin');
         if (origin && new URL(origin).host !== url.host) throw err.forbidden('잘못된 출처입니다.');
       }
@@ -108,6 +114,52 @@ export function createApp(service) {
       }
       if (path === '/login' && method === 'GET') return html(loginPage());
       if (path === '/signup' && method === 'GET') return html(signupPage());
+      if (path === '/reset-password' && method === 'GET') return html(resetPasswordPage());
+      if (path === '/reset-password' && method === 'POST') {
+        const form = await request.formData();
+        try {
+          const res = await service.resetPassword({
+            email: form.get('email'),
+            recoveryCode: form.get('recovery_code'),
+            newPassword: form.get('new_password'),
+          });
+          // 기존 세션은 전부 폐기됐으므로 쿠키도 지우고, 새 복구 코드를 1회만 보여준다.
+          return html(
+            recoveryCodePage({
+              code: res.recoveryCode,
+              title: '비밀번호 재설정 완료',
+              nextHref: '/login',
+              nextLabel: '새 비밀번호로 로그인하기',
+            }),
+            200,
+            { 'Set-Cookie': clearUserCookieHeader },
+          );
+        } catch (e) {
+          if (e instanceof AimoaError) return html(resetPasswordPage({ error: e.message }), e.status);
+          throw e;
+        }
+      }
+      if (path === '/recovery-code/regenerate' && method === 'POST') {
+        const user = await authUser(request);
+        const form = await request.formData();
+        try {
+          const res = await service.regenerateRecoveryCode({
+            user,
+            password: form.get('password'),
+          });
+          return html(
+            recoveryCodePage({
+              code: res.recoveryCode,
+              title: '새 복구 코드',
+              nextHref: '/',
+              nextLabel: '내 방 목록으로 돌아가기',
+            }),
+          );
+        } catch (e) {
+          if (e instanceof AimoaError) return html(errorPage(e.message), e.status);
+          throw e;
+        }
+      }
       if (path === '/login' && method === 'POST') {
         const form = await request.formData();
         try {
@@ -130,7 +182,17 @@ export function createApp(service) {
             displayName: form.get('display_name'),
             bootstrapToken: form.get('bootstrap_token'),
           });
-          return redirect('/', { 'Set-Cookie': userCookieHeader(res.sessionToken, res.sessionExpiresAt) });
+          // 복구 코드는 가입 완료 화면에서 1회만 보여준다 (다시 볼 수 없음).
+          return html(
+            recoveryCodePage({
+              code: res.recoveryCode,
+              title: '계정 만들기 완료',
+              nextHref: '/',
+              nextLabel: '복구 코드를 보관했으니 시작하기',
+            }),
+            201,
+            { 'Set-Cookie': userCookieHeader(res.sessionToken, res.sessionExpiresAt) },
+          );
         } catch (e) {
           if (e instanceof AimoaError) return html(signupPage({ error: e.message }), e.status);
           throw e;
@@ -211,10 +273,32 @@ export function createApp(service) {
           bootstrapToken: body.bootstrap_token,
         });
         return json(
-          { user: res.user, session_token: res.sessionToken, session_expires_at: res.sessionExpiresAt },
+          {
+            user: res.user,
+            recovery_code: res.recoveryCode, // 이 응답에서 1회만 반환, 해시만 저장됨
+            session_token: res.sessionToken,
+            session_expires_at: res.sessionExpiresAt,
+          },
           201,
           { 'Set-Cookie': userCookieHeader(res.sessionToken, res.sessionExpiresAt) },
         );
+      }
+      if (path === '/api/auth/reset-password' && method === 'POST') {
+        const body = await readJson(request);
+        const res = await service.resetPassword({
+          email: body.email,
+          recoveryCode: body.recovery_code,
+          newPassword: body.new_password,
+        });
+        return json({ ok: true, recovery_code: res.recoveryCode }, 200, {
+          'Set-Cookie': clearUserCookieHeader,
+        });
+      }
+      if (path === '/api/auth/recovery-code/regenerate' && method === 'POST') {
+        const user = await authUser(request);
+        const body = await readJson(request);
+        const res = await service.regenerateRecoveryCode({ user, password: body.password });
+        return json({ recovery_code: res.recoveryCode });
       }
       if (path === '/api/auth/login' && method === 'POST') {
         const body = await readJson(request);
@@ -482,6 +566,8 @@ export function createApp(service) {
           path === '/' ||
           path.startsWith('/login') ||
           path.startsWith('/signup') ||
+          path.startsWith('/reset-password') ||
+          path.startsWith('/recovery-code') ||
           path.startsWith('/rooms') ||
           path.startsWith('/invite') ||
           path.startsWith('/ai/')

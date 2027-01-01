@@ -114,14 +114,41 @@ export function loginPage({ error } = {}) {
   <label>비밀번호 <input name="password" type="password" autocomplete="current-password" required></label><br>
   <button type="submit">로그인</button>
 </form>
-<p>계정이 아직 없으면 <a href="/signup">최초 계정 만들기</a>로 이동하세요. (부트스트랩 토큰 필요)</p>`,
+<p>계정이 아직 없으면 <a href="/signup">최초 계정 만들기</a>로 이동하세요. (부트스트랩 토큰 필요)</p>
+<p>비밀번호를 잊었다면 <a href="/reset-password">복구 코드로 재설정</a>하세요.</p>`,
+  );
+}
+
+export function resetPasswordPage({ error } = {}) {
+  return shell(
+    '비밀번호 재설정',
+    `<p>가입할 때 발급받은 복구 코드로 새 비밀번호를 설정합니다. 복구 코드는 1회용이라, 재설정이 끝나면 새 복구 코드를 발급해 드립니다.</p>
+${error ? `<p><strong>${esc(error)}</strong></p>` : ''}
+<form method="post" action="/reset-password">
+  <label>이메일 <input name="email" type="email" autocomplete="username" required></label><br>
+  <label>복구 코드 <input name="recovery_code" autocomplete="off" required></label><br>
+  <label>새 비밀번호 (12자 이상) <input name="new_password" type="password" autocomplete="new-password" minlength="12" required></label><br>
+  <button type="submit">비밀번호 재설정</button>
+</form>
+<p><a href="/login">로그인으로 돌아가기</a></p>`,
+  );
+}
+
+// 복구 코드는 이 화면에서 한 번만 표시된다. 서버에는 해시만 있어 다시 볼 수 없다.
+export function recoveryCodePage({ code, title, nextHref, nextLabel }) {
+  return shell(
+    title,
+    `<p><strong>복구 코드 (지금만 표시됩니다)</strong></p>
+<p><code>${esc(code)}</code></p>
+<p>비밀번호를 잊었을 때 이 코드로 재설정할 수 있습니다. 서버에는 해시만 저장되어 다시 보여드릴 수 없으니, 안전한 곳에 따로 보관하세요. 코드는 1회용이며, 재발급하면 이전 코드는 사용할 수 없습니다.</p>
+<p><a href="${esc(nextHref)}">${esc(nextLabel)}</a></p>`,
   );
 }
 
 export function signupPage({ error } = {}) {
   return shell(
     '최초 계정 만들기',
-    `<p>에이모아는 열린 가입이 없습니다. 최초 1인(방 주인) 계정만 부트스트랩 토큰으로 만들 수 있고, 이후 가입은 닫힙니다.</p>
+    `<p>에이모아는 열린 가입이 없습니다. 최초 1인(방 주인) 계정만 부트스트랩 토큰으로 만들 수 있고, 이후 가입은 닫힙니다. 가입이 끝나면 비밀번호 재설정용 복구 코드를 한 번만 보여드리니 보관할 곳을 준비하세요.</p>
 ${error ? `<p><strong>${esc(error)}</strong></p>` : ''}
 <form method="post" action="/signup">
   <label>이메일 <input name="email" type="email" autocomplete="username" required></label><br>
@@ -147,6 +174,12 @@ export function homePage({ user, rooms }) {
 <form method="post" action="/rooms">
   <label>방 제목 <input name="title" required></label>
   <button type="submit">방 만들기</button>
+</form>
+<h2>복구 코드 재발급</h2>
+<p>새 복구 코드를 발급하면 이전 코드는 사용할 수 없습니다. 새 코드는 발급 화면에서 한 번만 표시됩니다.</p>
+<form method="post" action="/recovery-code/regenerate">
+  <label>현재 비밀번호 <input name="password" type="password" autocomplete="current-password" required></label>
+  <button type="submit">새 복구 코드 발급</button>
 </form>
 <form method="post" action="/logout">
   <button type="submit">로그아웃</button>

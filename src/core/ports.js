@@ -32,6 +32,11 @@
 //   claimBootstrap(userId, nowIso) -> boolean  // 최초 1인 가입 원자 선점
 //   unclaimBootstrap(userId)
 //   insertUserSession/getUserSessionByHash/revokeUserSession(id, revokedAt)
+//   revokeAllUserSessions(userId, revokedAt) -> 폐기 수
+//   updateUserPassword(userId, passwordHash) -> boolean
 //   getLoginAttempt(identifierHash)/saveLoginAttempt(row)
+//   비밀번호 재설정: insertPasswordResetToken/getPasswordResetTokenByHash
+//   consumePasswordResetToken(id, usedAt) -> boolean (1회용 원자 소비)
+//   revokePasswordResetTokens(userId, channel, revokedAt) -> 폐기 수
 //   getParticipantByUser(roomId, userId)/listRoomsForUser(userId)
 export {};

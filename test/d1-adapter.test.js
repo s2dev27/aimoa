@@ -32,7 +32,7 @@ function sqliteAsD1(db) {
 
 test('마이그레이션 적용 + D1 어댑터로 전체 흐름', async () => {
   const db = new DatabaseSync(':memory:');
-  for (const file of ['0001_init.sql', '0002_human_auth.sql']) {
+  for (const file of ['0001_init.sql', '0002_human_auth.sql', '0003_password_reset.sql']) {
     db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   }
 
@@ -69,7 +69,7 @@ test('마이그레이션 적용 + D1 어댑터로 전체 흐름', async () => {
 
 test('D1 어댑터: 로그인 실패 기록과 세션 폐기', async () => {
   const db = new DatabaseSync(':memory:');
-  for (const file of ['0001_init.sql', '0002_human_auth.sql']) {
+  for (const file of ['0001_init.sql', '0002_human_auth.sql', '0003_password_reset.sql']) {
     db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   }
   const repo = new D1Repo(sqliteAsD1(db));
@@ -93,4 +93,41 @@ test('D1 어댑터: 로그인 실패 기록과 세션 폐기', async () => {
       }),
     /가입이 닫혀/,
   );
+});
+
+test('D1 어댑터: 복구 코드 재설정과 세션 전체 폐기', async () => {
+  const db = new DatabaseSync(':memory:');
+  for (const file of ['0001_init.sql', '0002_human_auth.sql', '0003_password_reset.sql']) {
+    db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  }
+  const repo = new D1Repo(sqliteAsD1(db));
+  const { service } = makeService(repo);
+  const { userToken, recoveryCode } = await signupOwner(service);
+
+  const res = await service.resetPassword({
+    email: TEST_EMAIL,
+    recoveryCode,
+    newPassword: 'new correct horse battery',
+  });
+  assert.equal(res.ok, true);
+  // 재사용은 조건부 UPDATE로 차단, 기존 세션은 폐기됨
+  await assert.rejects(
+    () =>
+      service.resetPassword({
+        email: TEST_EMAIL,
+        recoveryCode,
+        newPassword: 'another password 123',
+      }),
+    /올바르지 않습니다/,
+  );
+  await assert.rejects(() => service.authenticateUser(userToken), /폐기/);
+  const { sessionToken } = await service.login({
+    email: TEST_EMAIL,
+    password: 'new correct horse battery',
+  });
+  assert.equal((await service.authenticateUser(sessionToken)).email, TEST_EMAIL);
+  // 원문 코드는 DB 어디에도 없다
+  const rows = db.prepare('SELECT token_hash FROM password_reset_tokens').all();
+  assert.ok(rows.length >= 2);
+  assert.ok(!JSON.stringify(rows).includes(recoveryCode.replaceAll('-', '')));
 });
