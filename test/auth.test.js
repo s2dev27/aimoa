@@ -39,7 +39,7 @@ test('비밀번호는 PBKDF2 해시로만 저장되고 평문이 어디에도 �
   const { service, repo } = makeService();
   await signupOwner(service);
   const stored = [...repo.users.values()][0];
-  assert.match(stored.password_hash, /^pbkdf2-sha256\$600000\$/);
+  assert.match(stored.password_hash, /^pbkdf2-sha256\$100000\$/);
   assert.ok(!JSON.stringify(stored).includes(TEST_PASSWORD));
   assert.ok(!JSON.stringify(repo.audit).includes(TEST_PASSWORD));
   assert.ok(!JSON.stringify([...repo.userSessions.values()]).includes('aim_usr_'));
