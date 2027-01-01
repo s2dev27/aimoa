@@ -99,7 +99,25 @@ export function createApp(service) {
           ['/login', '/signup', '/reset-password'].includes(path))
       ) {
         const origin = request.headers.get('Origin');
-        if (origin && new URL(origin).host !== url.host) throw err.forbidden('잘못된 출처입니다.');
+        if (origin) {
+          let originHost = null;
+          try {
+            originHost = new URL(origin).host;
+          } catch {
+            // 일부 모바일 브라우저는 Origin: null 을 보낸다. 그 경우
+            // Referer와 Sec-Fetch-Site로 같은 출처인지 확인한다.
+            const referer = request.headers.get('Referer');
+            let refererHost = null;
+            try {
+              refererHost = referer ? new URL(referer).host : null;
+            } catch { /* 무시 */ }
+            const fetchSite = request.headers.get('Sec-Fetch-Site');
+            if (refererHost === url.host || fetchSite === 'same-origin') {
+              originHost = url.host;
+            }
+          }
+          if (originHost !== url.host) throw err.forbidden('잘못된 출처입니다.');
+        }
       }
 
       // --- 상태 확인 ---
