@@ -23,7 +23,10 @@ export const DEFAULT_CONFIG = Object.freeze({
   humanSessionTtlSec: 7 * 24 * 3600, // 사람 세션 7일 절대 만료
   passwordMinLength: 12,
   passwordMaxLength: 256,
-  pbkdf2Iterations: 600000, // PBKDF2-HMAC-SHA256 (OWASP 권장)
+  // PBKDF2-HMAC-SHA256. OWASP 권장은 600,000회지만 Cloudflare Workers는
+  // 1회 호출 100,000회 제한이 있고, 라운드 분할 600,000회는 실제 배포에서
+  // 가입이 내부 오류로 실패했다(2027-01-01). 제한 안에서 최대치로 둔다.
+  pbkdf2Iterations: 100000,
   loginMaxFailures: 5, // 창 안에서 이만큼 실패하면 잠금
   loginFailureWindowSec: 900, // 15분
   loginLockSec: 900, // 15분 잠금
