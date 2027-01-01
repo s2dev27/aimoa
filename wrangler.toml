@@ -18,7 +18,7 @@ routes = [
 [[d1_databases]]
 binding = "DB"
 database_name = "aimoa"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "7a610ee2-029d-427a-93b3-526ae0c82322"
 migrations_dir = "migrations"
 
 [vars]
