@@ -601,10 +601,7 @@ export function createApp(service) {
       // 요청 본문·원문을 로그에 덤프하지 않는다 (§4.5.4).
       console.error('aimoa internal error', e?.name);
       return json(
-        {
-          error: 'internal',
-          message: `서버 오류가 발생했습니다. (${e?.name ?? 'unknown'}: ${String(e?.message ?? '').slice(0, 160)})`,
-        },
+        { error: 'internal', message: '서버 오류가 발생했습니다.' },
         500,
       );
     }
