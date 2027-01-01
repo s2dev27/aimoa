@@ -15,6 +15,18 @@ export function createWebCryptoPorts() {
       return prefix + b64;
     },
     sha256Hex: async (text) => toHex(await crypto.subtle.digest('SHA-256', enc.encode(text))),
+    randomBytes: (n) => crypto.getRandomValues(new Uint8Array(n)),
+    pbkdf2Sha256: async (password, salt, iterations, keyLenBytes) => {
+      const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, [
+        'deriveBits',
+      ]);
+      const bits = await crypto.subtle.deriveBits(
+        { name: 'PBKDF2', hash: 'SHA-256', salt, iterations },
+        key,
+        keyLenBytes * 8,
+      );
+      return new Uint8Array(bits);
+    },
     hmacHex: async (secret, msg) => {
       const key = await crypto.subtle.importKey(
         'raw',

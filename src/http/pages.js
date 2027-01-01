@@ -103,3 +103,102 @@ ${receiptHtml}
 export function errorPage(message) {
   return shell('오류', `<p>${esc(message)}</p>`);
 }
+
+// ---------- 사람 인증 화면 (자바스크립트 없는 단순 폼) ----------
+export function loginPage({ error } = {}) {
+  return shell(
+    '로그인',
+    `${error ? `<p><strong>${esc(error)}</strong></p>` : ''}
+<form method="post" action="/login">
+  <label>이메일 <input name="email" type="email" autocomplete="username" required></label><br>
+  <label>비밀번호 <input name="password" type="password" autocomplete="current-password" required></label><br>
+  <button type="submit">로그인</button>
+</form>
+<p>계정이 아직 없으면 <a href="/signup">최초 계정 만들기</a>로 이동하세요. (부트스트랩 토큰 필요)</p>`,
+  );
+}
+
+export function signupPage({ error } = {}) {
+  return shell(
+    '최초 계정 만들기',
+    `<p>에이모아는 열린 가입이 없습니다. 최초 1인(방 주인) 계정만 부트스트랩 토큰으로 만들 수 있고, 이후 가입은 닫힙니다.</p>
+${error ? `<p><strong>${esc(error)}</strong></p>` : ''}
+<form method="post" action="/signup">
+  <label>이메일 <input name="email" type="email" autocomplete="username" required></label><br>
+  <label>표시 이름 <input name="display_name" autocomplete="name"></label><br>
+  <label>비밀번호 (12자 이상) <input name="password" type="password" autocomplete="new-password" minlength="12" required></label><br>
+  <label>부트스트랩 토큰 <input name="bootstrap_token" type="password" autocomplete="off" required></label><br>
+  <button type="submit">계정 만들기</button>
+</form>
+<p>이미 계정이 있으면 <a href="/login">로그인</a>하세요.</p>`,
+  );
+}
+
+export function homePage({ user, rooms }) {
+  const roomList = rooms
+    .map((r) => `<li><a href="/rooms/${esc(r.id)}">${esc(r.title)}</a></li>`)
+    .join('\n');
+  return shell(
+    '내 방',
+    `<p>${esc(user.display_name)} 님으로 로그인 중입니다.</p>
+<h2>내 협업방</h2>
+<ul>${roomList || '<li>아직 방이 없습니다.</li>'}</ul>
+<h2>새 방 만들기</h2>
+<form method="post" action="/rooms">
+  <label>방 제목 <input name="title" required></label>
+  <button type="submit">방 만들기</button>
+</form>
+<form method="post" action="/logout">
+  <button type="submit">로그아웃</button>
+</form>`,
+  );
+}
+
+export function humanRoomPage({ user, room, participant, messages, participants, invitePath, notice }) {
+  const msgList = messages
+    .map(
+      (m) =>
+        `<li>[#${m.message_seq}] ${m.author_kind === 'human' ? '사람 지시' : 'AI 답변'}: ${esc(m.body)}</li>`,
+    )
+    .join('\n');
+  const pending = participants.filter((p) => p.status === 'pending_approval');
+  const pendingHtml = pending
+    .map(
+      (p) => `<li>${esc(p.display_name)} (${esc(p.kind)}) 입장 승인 대기
+  <form method="post" action="/rooms/${esc(room.id)}/join-requests/${esc(p.id)}/approve" style="display:inline"><button type="submit">승인</button></form>
+  <form method="post" action="/rooms/${esc(room.id)}/join-requests/${esc(p.id)}/reject" style="display:inline"><button type="submit">거절</button></form>
+</li>`,
+    )
+    .join('\n');
+  const participantList = participants
+    .map((p) => `<li>${esc(p.display_name)} — ${esc(p.kind)}/${esc(p.role)} (${esc(p.status)})</li>`)
+    .join('\n');
+  return shell(
+    room.title,
+    `<p><a href="/">내 방 목록</a> · ${esc(user.display_name)} 님 · 방: ${esc(room.title)}</p>
+${notice ? `<p><strong>${esc(notice)}</strong></p>` : ''}
+${invitePath ? `<p><strong>초대 링크 (15분·1회용, 지금만 표시):</strong> ${esc(invitePath)}</p>` : ''}
+<h2>최근 대화</h2>
+<ul>${msgList || '<li>아직 대화가 없습니다.</li>'}</ul>
+<form method="post" action="/rooms/${esc(room.id)}/messages">
+  <textarea name="body" rows="3" cols="60" required></textarea><br>
+  <button type="submit">지시 보내기</button>
+</form>
+<h2>AI 초대</h2>
+<form method="post" action="/rooms/${esc(room.id)}/invites">
+  <label>AI 표시 이름 <input name="display_name" required></label>
+  <button type="submit">초대 링크 발급</button>
+</form>
+<h2>입장 승인 대기</h2>
+<ul>${pendingHtml || '<li>대기 중인 입장이 없습니다.</li>'}</ul>
+<h2>참가자</h2>
+<ul>${participantList}</ul>
+<h2>자동 협업</h2>
+<form method="post" action="/rooms/${esc(room.id)}/auto-collab/stop">
+  <button type="submit">중단하기</button>
+</form>
+<form method="post" action="/logout">
+  <button type="submit">로그아웃</button>
+</form>`,
+  );
+}

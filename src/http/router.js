@@ -1,8 +1,18 @@
 // 프레임워크 없는 fetch 라우터. Workers와 Node 테스트에서 같은 핸들러를 쓴다.
 import { AimoaError, err } from '../core/errors.js';
-import { invitePage, waitingPage, workPage, errorPage } from './pages.js';
+import {
+  invitePage,
+  waitingPage,
+  workPage,
+  errorPage,
+  loginPage,
+  signupPage,
+  homePage,
+  humanRoomPage,
+} from './pages.js';
 
-const SESSION_COOKIE = 'aimoa_session';
+const SESSION_COOKIE = 'aimoa_session'; // AI/초대 참가자 세션
+const USER_COOKIE = 'aimoa_user_session'; // 로그인한 사람 세션
 const NO_STORE = {
   'Cache-Control': 'no-store',
   'Referrer-Policy': 'no-referrer',
@@ -21,13 +31,37 @@ const html = (body, status = 200, headers = {}) =>
     headers: { 'Content-Type': 'text/html; charset=utf-8', ...NO_STORE, ...headers },
   });
 
-function sessionTokenFrom(request) {
-  const auth = request.headers.get('Authorization') || '';
-  if (auth.startsWith('Bearer ')) return auth.slice(7);
+const redirect = (location, headers = {}) =>
+  new Response(null, { status: 303, headers: { Location: location, ...NO_STORE, ...headers } });
+
+function cookieValue(request, name) {
   const cookie = request.headers.get('Cookie') || '';
-  const match = cookie.match(new RegExp(`${SESSION_COOKIE}=([^;]+)`));
+  const match = cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
   return match ? decodeURIComponent(match[1]) : null;
 }
+
+function bearerToken(request) {
+  const auth = request.headers.get('Authorization') || '';
+  return auth.startsWith('Bearer ') ? auth.slice(7) : null;
+}
+
+// 사람 세션 토큰: Bearer(aim_usr_…) 또는 사람 쿠키
+function userTokenFrom(request) {
+  const bearer = bearerToken(request);
+  if (bearer?.startsWith('aim_usr_')) return bearer;
+  return cookieValue(request, USER_COOKIE);
+}
+
+// 참가자(AI/초대) 세션 토큰: Bearer(aim_ses_…) 또는 참가자 쿠키
+function participantTokenFrom(request) {
+  const bearer = bearerToken(request);
+  if (bearer && !bearer.startsWith('aim_usr_')) return bearer;
+  return cookieValue(request, SESSION_COOKIE);
+}
+
+const userCookieHeader = (token, expiresAt) =>
+  `${USER_COOKIE}=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=Lax; Path=/; Expires=${new Date(expiresAt).toUTCString()}`;
+const clearUserCookieHeader = `${USER_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`;
 
 async function readJson(request) {
   try {
@@ -38,15 +72,166 @@ async function readJson(request) {
 }
 
 export function createApp(service) {
-  const auth = (request) => service.authenticate(sessionTokenFrom(request));
+  const authParticipant = (request) => service.authenticate(participantTokenFrom(request));
+  const authUser = (request) => service.authenticateUser(userTokenFrom(request));
+
+  // 방 API 행위자 해석: 사람 세션이면 그 사람이 방에서 맡은 참가자 행으로,
+  // 참가자 세션이면 그 참가자로. 사람 전용 동작의 최종 권한 검사는 core가 한다.
+  async function roomActor(request, roomId) {
+    if (userTokenFrom(request)) {
+      const user = await authUser(request);
+      return service.participantForUser({ user, roomId });
+    }
+    return authParticipant(request);
+  }
 
   return async function handle(request) {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method.toUpperCase();
     try {
+      // 쿠키 인증 POST의 교차 출처 요청 차단 (SameSite=Lax에 더한 방어)
+      if (method === 'POST' && cookieValue(request, USER_COOKIE)) {
+        const origin = request.headers.get('Origin');
+        if (origin && new URL(origin).host !== url.host) throw err.forbidden('잘못된 출처입니다.');
+      }
+
       // --- 상태 확인 ---
       if (path === '/health' && method === 'GET') return json({ ok: true, service: 'aimoa' });
+
+      // --- 사람 인증 화면 ---
+      if (path === '/' && method === 'GET') {
+        if (!userTokenFrom(request)) return redirect('/login');
+        const user = await authUser(request);
+        const rooms = await service.listMyRooms(user);
+        return html(homePage({ user, rooms }));
+      }
+      if (path === '/login' && method === 'GET') return html(loginPage());
+      if (path === '/signup' && method === 'GET') return html(signupPage());
+      if (path === '/login' && method === 'POST') {
+        const form = await request.formData();
+        try {
+          const res = await service.login({
+            email: form.get('email'),
+            password: form.get('password'),
+          });
+          return redirect('/', { 'Set-Cookie': userCookieHeader(res.sessionToken, res.sessionExpiresAt) });
+        } catch (e) {
+          if (e instanceof AimoaError) return html(loginPage({ error: e.message }), e.status);
+          throw e;
+        }
+      }
+      if (path === '/signup' && method === 'POST') {
+        const form = await request.formData();
+        try {
+          const res = await service.signup({
+            email: form.get('email'),
+            password: form.get('password'),
+            displayName: form.get('display_name'),
+            bootstrapToken: form.get('bootstrap_token'),
+          });
+          return redirect('/', { 'Set-Cookie': userCookieHeader(res.sessionToken, res.sessionExpiresAt) });
+        } catch (e) {
+          if (e instanceof AimoaError) return html(signupPage({ error: e.message }), e.status);
+          throw e;
+        }
+      }
+      if (path === '/logout' && method === 'POST') {
+        await service.logout(userTokenFrom(request));
+        return redirect('/login', { 'Set-Cookie': clearUserCookieHeader });
+      }
+
+      // --- 사람 화면: 방 만들기/열기 ---
+      if (path === '/rooms' && method === 'POST') {
+        const user = await authUser(request);
+        const form = await request.formData();
+        const { room } = await service.createRoom({ user, title: form.get('title') });
+        return redirect(`/rooms/${room.id}`);
+      }
+      const humanRoom = path.match(/^\/rooms\/([^/]+)$/);
+      if (humanRoom && method === 'GET') {
+        const user = await authUser(request);
+        const roomId = humanRoom[1];
+        const participant = await service.participantForUser({ user, roomId });
+        const room = await service.getRoomOr404(roomId);
+        const { messages } = await service.listMessages({ actor: participant, roomId, limit: 50 });
+        const participants = await service.listParticipants({ actor: participant, roomId });
+        return html(humanRoomPage({ user, room, participant, messages, participants }));
+      }
+      const humanAction = path.match(
+        /^\/rooms\/([^/]+)\/(messages|invites|auto-collab\/stop|join-requests\/([^/]+)\/(approve|reject))$/,
+      );
+      if (humanAction && method === 'POST') {
+        const user = await authUser(request);
+        const roomId = humanAction[1];
+        const actor = await service.participantForUser({ user, roomId });
+        const form = await request.formData();
+        if (humanAction[2] === 'messages') {
+          await service.postMessage({ actor, roomId, body: form.get('body') });
+          return redirect(`/rooms/${roomId}`);
+        }
+        if (humanAction[2] === 'invites') {
+          const res = await service.issueInvite({
+            actor,
+            roomId,
+            kind: 'ai',
+            displayName: form.get('display_name'),
+          });
+          const room = await service.getRoomOr404(roomId);
+          const { messages } = await service.listMessages({ actor, roomId, limit: 50 });
+          const participants = await service.listParticipants({ actor, roomId });
+          return html(
+            humanRoomPage({
+              user,
+              room,
+              participant: actor,
+              messages,
+              participants,
+              invitePath: `${url.origin}/invite?token=${encodeURIComponent(res.token)}`,
+              notice: '초대 링크를 발급했습니다. 이 화면을 벗어나면 다시 볼 수 없습니다.',
+            }),
+          );
+        }
+        if (humanAction[2] === 'auto-collab/stop') {
+          await service.stopAutoCollab({ actor, roomId });
+          return redirect(`/rooms/${roomId}`);
+        }
+        const fn = humanAction[4] === 'approve' ? 'approveJoin' : 'rejectJoin';
+        await service[fn]({ actor, roomId, participantId: humanAction[3] });
+        return redirect(`/rooms/${roomId}`);
+      }
+
+      // --- 사람 인증 API ---
+      if (path === '/api/auth/signup' && method === 'POST') {
+        const body = await readJson(request);
+        const res = await service.signup({
+          email: body.email,
+          password: body.password,
+          displayName: body.display_name,
+          bootstrapToken: body.bootstrap_token,
+        });
+        return json(
+          { user: res.user, session_token: res.sessionToken, session_expires_at: res.sessionExpiresAt },
+          201,
+          { 'Set-Cookie': userCookieHeader(res.sessionToken, res.sessionExpiresAt) },
+        );
+      }
+      if (path === '/api/auth/login' && method === 'POST') {
+        const body = await readJson(request);
+        const res = await service.login({ email: body.email, password: body.password });
+        return json(
+          { user: res.user, session_token: res.sessionToken, session_expires_at: res.sessionExpiresAt },
+          200,
+          { 'Set-Cookie': userCookieHeader(res.sessionToken, res.sessionExpiresAt) },
+        );
+      }
+      if (path === '/api/auth/logout' && method === 'POST') {
+        await service.logout(userTokenFrom(request));
+        return json({ ok: true }, 200, { 'Set-Cookie': clearUserCookieHeader });
+      }
+      if (path === '/api/auth/me' && method === 'GET') {
+        return json({ user: await authUser(request) });
+      }
 
       // --- 초대 입장 (§4.1.2/4.1.3): GET/HEAD는 폼만, 소비는 POST에서만 ---
       if (path === '/invite' && (method === 'GET' || method === 'HEAD')) {
@@ -74,7 +259,7 @@ export function createApp(service) {
       // --- AI 전용 작업 페이지 (§4.4) ---
       const aiRoom = path.match(/^\/ai\/room\/([^/]+)$/);
       if (aiRoom && method === 'GET') {
-        const participant = await auth(request);
+        const participant = await authParticipant(request);
         const roomId = aiRoom[1];
         if (participant.room_id !== roomId) throw err.forbidden('이 방의 참가자가 아닙니다.');
         const room = await service.getRoomOr404(roomId);
@@ -85,7 +270,7 @@ export function createApp(service) {
       }
       const aiReRequest = path.match(/^\/ai\/room\/([^/]+)\/re-request$/);
       if (aiReRequest && method === 'POST') {
-        const participant = await auth(request);
+        const participant = await authParticipant(request);
         await service.reRequestJoin({ participant });
         return new Response(null, {
           status: 303,
@@ -94,7 +279,7 @@ export function createApp(service) {
       }
       const aiSubmit = path.match(/^\/ai\/room\/([^/]+)\/submit$/);
       if (aiSubmit && method === 'POST') {
-        const participant = await auth(request);
+        const participant = await authParticipant(request);
         const roomId = aiSubmit[1];
         const form = await request.formData();
         const action = form.get('action');
@@ -144,23 +329,31 @@ export function createApp(service) {
       }
 
       // --- JSON API ---
+      if (path === '/api/rooms' && method === 'GET') {
+        const user = await authUser(request);
+        return json({ rooms: await service.listMyRooms(user) });
+      }
       if (path === '/api/rooms' && method === 'POST') {
+        // 방 생성은 로그인한 사람만. AI/참가자 세션으로는 불가하다.
+        if (!userTokenFrom(request)) {
+          if (participantTokenFrom(request)) throw err.forbidden('사람 계정으로 로그인해야 합니다.');
+          throw err.unauthorized('로그인이 필요합니다.');
+        }
+        const user = await authUser(request);
         const body = await readJson(request);
-        const { room, owner, sessionToken } = await service.createRoom({
+        const { room, owner } = await service.createRoom({
+          user,
           title: body.title,
           ownerName: body.owner_name,
         });
-        return json(
-          { room_id: room.id, owner_participant_id: owner.id, session_token: sessionToken },
-          201,
-        );
+        return json({ room_id: room.id, owner_participant_id: owner.id }, 201);
       }
 
       const api = path.match(/^\/api\/rooms\/([^/]+)(\/.*)?$/);
       if (api) {
         const roomId = api[1];
         const sub = api[2] || '';
-        const actor = await auth(request);
+        const actor = await roomActor(request, roomId);
 
         if (sub === '/invites' && method === 'POST') {
           const body = await readJson(request);
@@ -190,9 +383,7 @@ export function createApp(service) {
           return json(await service[fn]({ actor, roomId, participantId: joinApprove[1] }));
         }
         if (sub === '/participants' && method === 'GET') {
-          const room = await service.getRoomOr404(roomId);
-          if (actor.id !== room.owner_participant_id) throw err.forbidden();
-          const participants = await service.repo.listParticipants(roomId);
+          const participants = await service.listParticipants({ actor, roomId });
           return json({ participants });
         }
         if (sub === '/messages' && method === 'POST') {
@@ -287,7 +478,18 @@ export function createApp(service) {
       throw err.notFound('경로를 찾을 수 없습니다.');
     } catch (e) {
       if (e instanceof AimoaError) {
-        if (path.startsWith('/invite') || path.startsWith('/ai/')) {
+        if (
+          path === '/' ||
+          path.startsWith('/login') ||
+          path.startsWith('/signup') ||
+          path.startsWith('/rooms') ||
+          path.startsWith('/invite') ||
+          path.startsWith('/ai/')
+        ) {
+          // 로그인 안 된 사람 화면 접근은 로그인으로 보낸다.
+          if (e.status === 401 && (path === '/' || path.startsWith('/rooms'))) {
+            return redirect('/login');
+          }
           return html(errorPage(e.message), e.status);
         }
         return json({ error: e.code, message: e.message, details: e.details ?? null }, e.status);

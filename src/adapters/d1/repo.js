@@ -163,6 +163,72 @@ export class D1Repo {
     return (res.meta?.changes ?? 0) > 0;
   }
 
+  // 사람 인증
+  async countUsers() {
+    const row = await this.#first('SELECT COUNT(*) AS n FROM users', []);
+    return row?.n ?? 0;
+  }
+  async insertUser(u) { await this.#insert('users', u); }
+  async getUserByEmail(email) {
+    return this.#first('SELECT * FROM users WHERE email = ?', [email]);
+  }
+  async getUserById(id) { return this.#first('SELECT * FROM users WHERE id = ?', [id]); }
+  async claimBootstrap(userId, claimedAt) {
+    // id=1 단일 행 선점: 동시 가입에서도 정확히 한 명만 성공한다.
+    const res = await this.db
+      .prepare(
+        'INSERT INTO bootstrap_state (id, user_id, claimed_at) VALUES (1, ?, ?) ON CONFLICT(id) DO NOTHING',
+      )
+      .bind(userId, claimedAt)
+      .run();
+    return (res.meta?.changes ?? 0) > 0;
+  }
+  async unclaimBootstrap(userId) {
+    await this.db
+      .prepare('DELETE FROM bootstrap_state WHERE id = 1 AND user_id = ?')
+      .bind(userId)
+      .run();
+  }
+  async insertUserSession(s) { await this.#insert('user_sessions', s); }
+  async getUserSessionByHash(hash) {
+    return this.#first('SELECT * FROM user_sessions WHERE token_hash = ?', [hash]);
+  }
+  async revokeUserSession(id, revokedAt) {
+    const res = await this.db
+      .prepare('UPDATE user_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL')
+      .bind(revokedAt, id)
+      .run();
+    return (res.meta?.changes ?? 0) > 0;
+  }
+  async getLoginAttempt(identifierHash) {
+    return this.#first('SELECT * FROM login_attempts WHERE identifier_hash = ?', [identifierHash]);
+  }
+  async saveLoginAttempt(row) {
+    await this.db
+      .prepare(
+        `INSERT INTO login_attempts (identifier_hash, failure_count, window_started_at, locked_until)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(identifier_hash) DO UPDATE SET
+           failure_count = excluded.failure_count,
+           window_started_at = excluded.window_started_at,
+           locked_until = excluded.locked_until`,
+      )
+      .bind(row.identifier_hash, row.failure_count, row.window_started_at, row.locked_until ?? null)
+      .run();
+  }
+  async getParticipantByUser(roomId, userId) {
+    return this.#first('SELECT * FROM participants WHERE room_id = ? AND user_id = ?', [
+      roomId,
+      userId,
+    ]);
+  }
+  async listRoomsForUser(userId) {
+    return this.#all(
+      'SELECT * FROM rooms WHERE owner_user_id = ? AND deleted_at IS NULL ORDER BY created_at',
+      [userId],
+    );
+  }
+
   // audit
   async insertAudit(a) { await this.#insert('audit_log', a); }
   async listAudit(roomId) {

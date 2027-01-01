@@ -12,6 +12,59 @@ export class MemoryRepo {
     this.callQueue = new Map();
     this.wakeAlarms = new Map();
     this.audit = [];
+    this.users = new Map();
+    this.userSessions = new Map();
+    this.loginAttempts = new Map();
+    this.bootstrap = null;
+  }
+
+  // 사람 인증
+  async countUsers() { return this.users.size; }
+  async insertUser(u) {
+    if ([...this.users.values()].some((x) => x.email === u.email)) {
+      throw new Error('UNIQUE constraint failed: users.email');
+    }
+    this.users.set(u.id, { ...u });
+  }
+  async getUserByEmail(email) {
+    const u = [...this.users.values()].find((x) => x.email === email);
+    return u ? { ...u } : null;
+  }
+  async getUserById(id) { const u = this.users.get(id); return u ? { ...u } : null; }
+  async claimBootstrap(userId, claimedAt) {
+    if (this.bootstrap) return false;
+    this.bootstrap = { id: 1, user_id: userId, claimed_at: claimedAt };
+    return true;
+  }
+  async unclaimBootstrap(userId) {
+    if (this.bootstrap?.user_id === userId) this.bootstrap = null;
+  }
+  async insertUserSession(s) { this.userSessions.set(s.id, { ...s }); }
+  async getUserSessionByHash(hash) {
+    const s = [...this.userSessions.values()].find((x) => x.token_hash === hash);
+    return s ? { ...s } : null;
+  }
+  async revokeUserSession(id, revokedAt) {
+    const s = this.userSessions.get(id);
+    if (!s || s.revoked_at) return false;
+    s.revoked_at = revokedAt;
+    return true;
+  }
+  async getLoginAttempt(identifierHash) {
+    const a = this.loginAttempts.get(identifierHash);
+    return a ? { ...a } : null;
+  }
+  async saveLoginAttempt(row) { this.loginAttempts.set(row.identifier_hash, { ...row }); }
+  async getParticipantByUser(roomId, userId) {
+    const p = [...this.participants.values()].find(
+      (x) => x.room_id === roomId && x.user_id === userId,
+    );
+    return p ? { ...p } : null;
+  }
+  async listRoomsForUser(userId) {
+    return [...this.rooms.values()]
+      .filter((r) => r.owner_user_id === userId && !r.deleted_at)
+      .map((r) => ({ ...r }));
   }
 
   async insertRoom(r) { this.rooms.set(r.id, { ...r }); }

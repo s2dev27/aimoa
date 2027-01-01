@@ -1,13 +1,31 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeService, req, jsonReq } from './helpers.js';
+import { makeService, req, jsonReq, TEST_BOOTSTRAP_TOKEN, TEST_EMAIL, TEST_PASSWORD } from './helpers.js';
 
-test('HTTP 전체 흐름: 방 생성 → 초대 → 입장 → 승인 → 메시지 → AI 페이지', async () => {
+test('HTTP 전체 흐름: 가입 → 방 생성 → 초대 → 입장 → 승인 → 메시지 → AI 페이지', async () => {
   const { app } = makeService();
 
-  const created = await app(jsonReq('/api/rooms', 'POST', { title: '협업방', owner_name: '방장' }));
+  // 비로그인 방 생성 거절
+  const anonCreate = await app(jsonReq('/api/rooms', 'POST', { title: '협업방' }));
+  assert.equal(anonCreate.status, 401);
+
+  const signedUp = await app(
+    jsonReq('/api/auth/signup', 'POST', {
+      email: TEST_EMAIL,
+      password: TEST_PASSWORD,
+      display_name: '방장',
+      bootstrap_token: TEST_BOOTSTRAP_TOKEN,
+    }),
+  );
+  assert.equal(signedUp.status, 201);
+  assert.match(signedUp.headers.get('Set-Cookie'), /aimoa_user_session=.*HttpOnly; Secure; SameSite=Lax/);
+  const { session_token: ownerToken } = await signedUp.json();
+
+  const created = await app(
+    jsonReq('/api/rooms', 'POST', { title: '협업방', owner_name: '방장' }, ownerToken),
+  );
   assert.equal(created.status, 201);
-  const { room_id: roomId, session_token: ownerToken } = await created.json();
+  const { room_id: roomId } = await created.json();
 
   const invited = await app(
     jsonReq(`/api/rooms/${roomId}/invites`, 'POST', { kind: 'ai', display_name: '지우' }, ownerToken),

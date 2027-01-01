@@ -16,6 +16,8 @@ export default {
       repo: new D1Repo(env.DB),
       ports: createWebCryptoPorts(),
       serverSecret: env.AIMOA_SERVER_SECRET,
+      // 최초 1인 가입용. 가입 후 `wrangler secret delete AIMOA_BOOTSTRAP_TOKEN` 권장.
+      bootstrapToken: env.AIMOA_BOOTSTRAP_TOKEN ?? null,
     });
     return createApp(service)(request);
   },

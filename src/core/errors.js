@@ -17,6 +17,8 @@ export const err = {
   notFound: (msg = '찾을 수 없습니다.') => new AimoaError('not_found', 404, msg),
   conflict: (msg = '상태가 충돌합니다.', details) => new AimoaError('conflict', 409, msg, details),
   gone: (msg = '만료되었거나 이미 사용되었습니다.') => new AimoaError('gone', 410, msg),
+  tooManyRequests: (msg = '잠시 후 다시 시도해 주세요.') =>
+    new AimoaError('too_many_requests', 429, msg),
   dlpBlocked: (details) =>
     new AimoaError('dlp_blocked', 422, '민감한 비밀값이 포함되어 저장·전송이 차단되었습니다.', details),
 };

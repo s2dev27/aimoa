@@ -19,4 +19,12 @@ export const DEFAULT_CONFIG = Object.freeze({
   wsCloseSchemaMismatch: 4401,
   catchupReplayDefault: 50,
   schemaVersion: 1,
+  // 사람 인증 (P1 권한 모델 중 공개 배포 전 필수분)
+  humanSessionTtlSec: 7 * 24 * 3600, // 사람 세션 7일 절대 만료
+  passwordMinLength: 12,
+  passwordMaxLength: 256,
+  pbkdf2Iterations: 600000, // PBKDF2-HMAC-SHA256 (OWASP 권장)
+  loginMaxFailures: 5, // 창 안에서 이만큼 실패하면 잠금
+  loginFailureWindowSec: 900, // 15분
+  loginLockSec: 900, // 15분 잠금
 });

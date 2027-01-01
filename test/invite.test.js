@@ -1,10 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeService, roomWithAi, req } from './helpers.js';
+import { roomWithAi, roomWithOwner, req } from './helpers.js';
 
 test('GET 프리페치는 토큰을 소비하지 않고 POST에서만 소비된다 (§4.1.3)', async () => {
-  const { app, service } = makeService();
-  const { room, owner } = await service.createRoom({ title: '방', ownerName: '방장' });
+  const { app, service, room, owner } = await roomWithOwner();
   const invite = await service.issueInvite({ actor: owner, roomId: room.id, displayName: 'AI' });
   const path = `/invite?token=${encodeURIComponent(invite.token)}`;
 
@@ -37,8 +36,7 @@ test('GET 프리페치는 토큰을 소비하지 않고 POST에서만 소비된�
 });
 
 test('초대 토큰은 해시만 저장되고 15분 뒤 만료된다', async () => {
-  const { service, repo, advanceSec } = makeService();
-  const { room, owner } = await service.createRoom({ title: '방', ownerName: '방장' });
+  const { service, repo, advanceSec, room, owner } = await roomWithOwner();
   const invite = await service.issueInvite({ actor: owner, roomId: room.id, displayName: 'AI' });
   const stored = [...repo.invites.values()][0];
   assert.ok(!JSON.stringify(stored).includes(invite.token));
@@ -66,8 +64,7 @@ test('AI 최초 입장은 방 주인 승인 후, 승인 요청은 5분 만료·�
 });
 
 test('폐기된 초대는 사용할 수 없다', async () => {
-  const { service } = makeService();
-  const { room, owner } = await service.createRoom({ title: '방', ownerName: '방장' });
+  const { service, room, owner } = await roomWithOwner();
   const invite = await service.issueInvite({ actor: owner, roomId: room.id, displayName: 'AI' });
   await service.revokeInvite({ actor: owner, roomId: room.id, inviteId: invite.inviteId });
   await assert.rejects(() => service.peekInvite(invite.token), /폐기/);

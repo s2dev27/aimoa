@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { D1Repo } from '../src/adapters/d1/repo.js';
-import { makeService } from './helpers.js';
+import { makeService, signupOwner, TEST_EMAIL, TEST_PASSWORD } from './helpers.js';
 
 // D1Database 호환 최소 shim
 function sqliteAsD1(db) {
@@ -32,12 +32,14 @@ function sqliteAsD1(db) {
 
 test('마이그레이션 적용 + D1 어댑터로 전체 흐름', async () => {
   const db = new DatabaseSync(':memory:');
-  const migration = readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8');
-  db.exec(migration);
+  for (const file of ['0001_init.sql', '0002_human_auth.sql']) {
+    db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  }
 
   const repo = new D1Repo(sqliteAsD1(db));
   const { service } = makeService(repo);
-  const { room, owner } = await service.createRoom({ title: '방', ownerName: '방장' });
+  const { user } = await signupOwner(service);
+  const { room, owner } = await service.createRoom({ user, title: '방', ownerName: '방장' });
   const invite = await service.issueInvite({ actor: owner, roomId: room.id, displayName: 'AI' });
   const peek = await service.peekInvite(invite.token);
   const { participant: ai } = await service.acceptInvite({ token: invite.token, nonce: peek.nonce });
@@ -63,4 +65,32 @@ test('마이그레이션 적용 + D1 어댑터로 전체 흐름', async () => {
   });
   assert.ok(submitted.receiptId);
   assert.equal((await repo.getTask(task.id)).status, 'submitted');
+});
+
+test('D1 어댑터: 로그인 실패 기록과 세션 폐기', async () => {
+  const db = new DatabaseSync(':memory:');
+  for (const file of ['0001_init.sql', '0002_human_auth.sql']) {
+    db.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  }
+  const repo = new D1Repo(sqliteAsD1(db));
+  const { service } = makeService(repo);
+  await signupOwner(service);
+  await assert.rejects(
+    () => service.login({ email: TEST_EMAIL, password: 'wrong-password-1' }),
+    /올바르지 않습니다/,
+  );
+  const { sessionToken } = await service.login({ email: TEST_EMAIL, password: TEST_PASSWORD });
+  assert.equal((await service.authenticateUser(sessionToken)).email, TEST_EMAIL);
+  await service.logout(sessionToken);
+  await assert.rejects(() => service.authenticateUser(sessionToken), /폐기/);
+  // 두 번째 가입은 D1에서도 닫혀 있다
+  await assert.rejects(
+    () =>
+      service.signup({
+        email: 'second@example.com',
+        password: TEST_PASSWORD,
+        bootstrapToken: 'test-bootstrap-token',
+      }),
+    /가입이 닫혀/,
+  );
 });

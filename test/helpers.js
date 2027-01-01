@@ -3,10 +3,19 @@ import { MemoryRepo } from '../src/adapters/memory/repo.js';
 import { createWebCryptoPorts } from '../src/adapters/webcrypto/ports.js';
 import { createApp } from '../src/http/router.js';
 
+export const TEST_BOOTSTRAP_TOKEN = 'test-bootstrap-token';
+export const TEST_EMAIL = 'owner@example.com';
+export const TEST_PASSWORD = 'correct horse battery';
+
 export function makeService(repo = new MemoryRepo()) {
   let now = new Date('2027-01-01T10:00:00Z');
   const ports = { ...createWebCryptoPorts(), now: () => new Date(now) };
-  const service = new AimoaService({ repo, ports, serverSecret: 'test-secret' });
+  const service = new AimoaService({
+    repo,
+    ports,
+    serverSecret: 'test-secret',
+    bootstrapToken: TEST_BOOTSTRAP_TOKEN,
+  });
   return {
     service,
     repo,
@@ -28,14 +37,32 @@ export const jsonReq = (path, method, body, token) =>
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 
-// 방 생성 + AI 초대 + 입장 + 승인까지 진행한 픽스처
-export async function roomWithAi() {
-  const ctx = makeService();
-  const { service } = ctx;
-  const { room, owner, sessionToken: ownerToken } = await service.createRoom({
+// 최초 1인 부트스트랩 가입 픽스처
+export async function signupOwner(service) {
+  const res = await service.signup({
+    email: TEST_EMAIL,
+    password: TEST_PASSWORD,
+    displayName: '방장',
+    bootstrapToken: TEST_BOOTSTRAP_TOKEN,
+  });
+  return { user: res.user, userToken: res.sessionToken };
+}
+
+// 가입 + 방 생성까지 진행한 픽스처
+export async function roomWithOwner(ctx = makeService()) {
+  const { user, userToken } = await signupOwner(ctx.service);
+  const { room, owner } = await ctx.service.createRoom({
+    user,
     title: '테스트 방',
     ownerName: '방장',
   });
+  return { ...ctx, user, userToken, ownerToken: userToken, room, owner };
+}
+
+// 방 생성 + AI 초대 + 입장까지 진행한 픽스처 (승인은 별도)
+export async function roomWithAi() {
+  const ctx = await roomWithOwner();
+  const { service, room, owner } = ctx;
   const invite = await service.issueInvite({
     actor: owner, roomId: room.id, kind: 'ai', displayName: '테스트AI',
   });
@@ -43,7 +70,7 @@ export async function roomWithAi() {
   const { participant: ai, sessionToken: aiToken } = await service.acceptInvite({
     token: invite.token, nonce: peek.nonce,
   });
-  return { ...ctx, room, owner, ownerToken, invite, ai, aiToken };
+  return { ...ctx, invite, ai, aiToken };
 }
 
 export async function approvedRoomWithAi() {

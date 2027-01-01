@@ -3,6 +3,7 @@
 # 초대 링크가 유지되게 한다 — 설계 §1.4, §6)
 # 실제 배포 전: 아래 D1 database_id를 실제 값으로 교체하고,
 # AIMOA_SERVER_SECRET을 `wrangler secret put AIMOA_SERVER_SECRET`으로 등록할 것.
+# 최초 계정 가입용 AIMOA_BOOTSTRAP_TOKEN도 secret으로 등록하고, 가입 후 삭제할 것.
 # 비밀값을 이 파일에 적지 않는다.
 
 name = "aimoa"

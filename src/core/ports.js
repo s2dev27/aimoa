@@ -8,6 +8,8 @@
 // @property {(prefix: string) => string} newToken  접두사 붙은 난수 토큰 원문
 // @property {(text: string) => Promise<string>} sha256Hex  SHA-256 hex 소문자
 // @property {(secret: string, msg: string) => Promise<string>} hmacHex  HMAC-SHA256 hex 소문자
+// @property {(n: number) => Uint8Array} randomBytes       난수 바이트 (비밀번호 솔트 등)
+// @property {(password: string, salt: Uint8Array, iterations: number, keyLen: number) => Promise<Uint8Array>} pbkdf2Sha256
 //
 // @typedef {Object} Repo  영속 저장소 포트. D1이 단일 원본이며(§3 #7),
 //   메모리 어댑터는 테스트·로컬용이다. 조건부 UPDATE 메서드는
@@ -26,4 +28,10 @@
 //   insertCallQueue/listCallQueue(roomId)/updateCallQueue(id, fromStatuses, patch) -> boolean
 //   insertWakeAlarm/listWakeAlarms(roomId)/deleteWakeAlarm(id)
 //   insertAudit/listAudit(roomId)
+//   사람 인증: countUsers/insertUser/getUserByEmail/getUserById
+//   claimBootstrap(userId, nowIso) -> boolean  // 최초 1인 가입 원자 선점
+//   unclaimBootstrap(userId)
+//   insertUserSession/getUserSessionByHash/revokeUserSession(id, revokedAt)
+//   getLoginAttempt(identifierHash)/saveLoginAttempt(row)
+//   getParticipantByUser(roomId, userId)/listRoomsForUser(userId)
 export {};

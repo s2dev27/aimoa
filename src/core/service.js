@@ -5,17 +5,21 @@ import { err } from './errors.js';
 import { sanitizeText } from './sanitize.js';
 import { applyDlp } from './dlp.js';
 import { canonicalize, assertUtcIso } from './jcs.js';
+import { hashPassword, verifyPassword, timingSafeEqual } from './password.js';
 
 const iso = (d) => d.toISOString();
 const addSec = (d, sec) => new Date(d.getTime() + sec * 1000);
 
 export class AimoaService {
-  constructor({ repo, ports, serverSecret, config = DEFAULT_CONFIG }) {
+  constructor({ repo, ports, serverSecret, bootstrapToken = null, config = DEFAULT_CONFIG }) {
     if (!repo || !ports) throw new Error('repo와 ports가 필요합니다.');
     if (!serverSecret) throw new Error('serverSecret이 필요합니다. (환경변수 AIMOA_SERVER_SECRET)');
     this.repo = repo;
     this.ports = ports;
     this.serverSecret = serverSecret;
+    // 최초 1인 가입용 부트스트랩 토큰 (시크릿 AIMOA_BOOTSTRAP_TOKEN).
+    // 없으면 가입 자체가 닫혀 있다. 가입 완료 후 시크릿을 지우는 것을 권장한다.
+    this.bootstrapToken = bootstrapToken || null;
     this.config = config;
   }
 
@@ -31,13 +35,178 @@ export class AimoaService {
     });
   }
 
+  // ---------- 사람 인증 (§5 권한 모델 중 공개 배포 전 필수분) ----------
+  // 가입 정책: 열린 가입 없음. 부트스트랩 토큰(시크릿)을 아는 최초 1인만
+  // 가입할 수 있고, 한 번 선점되면 가입은 영구히 닫힌다.
+  // 이유: 사용자는 방 주인 1인이며, 초대 기반 사람 계정은 아직 미결정이다.
+  // 방 안 문장이나 AI 세션은 사람 권한이 될 수 없다 (§2 원칙 2).
+
+  #normalizeEmail(email) {
+    const normalized = String(email ?? '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized) || normalized.length > 254) {
+      throw err.badRequest('이메일 형식이 올바르지 않습니다.');
+    }
+    return normalized;
+  }
+
+  #publicUser(user) {
+    return { id: user.id, email: user.email, display_name: user.display_name };
+  }
+
+  async signup({ email, password, displayName, bootstrapToken }) {
+    const normalized = this.#normalizeEmail(email);
+    const pw = String(password ?? '');
+    if (pw.length < this.config.passwordMinLength) {
+      throw err.badRequest(`비밀번호는 ${this.config.passwordMinLength}자 이상이어야 합니다.`);
+    }
+    if (pw.length > this.config.passwordMaxLength) {
+      throw err.badRequest('비밀번호가 너무 깁니다.');
+    }
+    // 토큰이 없거나 틀리거나 이미 가입이 닫혔으면 같은 메시지로 거절한다.
+    const closed = () => err.forbidden('가입이 닫혀 있습니다.');
+    if (!this.bootstrapToken || !bootstrapToken) throw closed();
+    const [givenHash, expectedHash] = await Promise.all([
+      this.ports.sha256Hex(String(bootstrapToken)),
+      this.ports.sha256Hex(this.bootstrapToken),
+    ]);
+    if (!timingSafeEqual(givenHash, expectedHash)) throw closed();
+    if ((await this.repo.countUsers()) > 0) throw closed();
+
+    const now = this.ports.now();
+    const user = {
+      id: this.ports.newId(),
+      email: normalized,
+      display_name: sanitizeText(displayName || '방 주인'),
+      password_hash: await hashPassword(this.ports, pw, this.config.pbkdf2Iterations),
+      created_at: iso(now),
+    };
+    // 동시 가입 경합에서도 정확히 한 명만 선점한다.
+    const claimed = await this.repo.claimBootstrap(user.id, iso(now));
+    if (!claimed) throw closed();
+    try {
+      await this.repo.insertUser(user);
+    } catch (e) {
+      await this.repo.unclaimBootstrap(user.id);
+      throw e;
+    }
+    await this.#audit(null, null, 'user_signed_up', { user_id: user.id });
+    const session = await this.#issueUserSession(user);
+    return { user: this.#publicUser(user), ...session };
+  }
+
+  async #issueUserSession(user) {
+    const token = this.ports.newToken('aim_usr_');
+    const now = this.ports.now();
+    const expiresAt = iso(addSec(now, this.config.humanSessionTtlSec));
+    await this.repo.insertUserSession({
+      id: this.ports.newId(),
+      user_id: user.id,
+      token_hash: await this.ports.sha256Hex(token),
+      created_at: iso(now),
+      expires_at: expiresAt,
+      revoked_at: null,
+    });
+    return { sessionToken: token, sessionExpiresAt: expiresAt };
+  }
+
+  async login({ email, password }) {
+    // 계정 존재 여부를 노출하지 않는 일반 오류만 쓴다.
+    const generic = () => err.unauthorized('이메일 또는 비밀번호가 올바르지 않습니다.');
+    let normalized;
+    try {
+      normalized = this.#normalizeEmail(email);
+    } catch {
+      throw generic();
+    }
+    const identifierHash = await this.ports.sha256Hex(`login|${normalized}`);
+    const now = this.ports.now();
+    const attempt = await this.repo.getLoginAttempt(identifierHash);
+    if (attempt?.locked_until && new Date(attempt.locked_until) > now) {
+      throw err.tooManyRequests();
+    }
+    const user = await this.repo.getUserByEmail(normalized);
+    let ok = false;
+    if (user) {
+      ok = await verifyPassword(this.ports, String(password ?? ''), user.password_hash);
+    } else {
+      // 없는 계정도 같은 비용의 해시 검증을 거쳐 시간 차이로 존재를 드러내지 않는다.
+      await hashPassword(this.ports, String(password ?? ''), this.config.pbkdf2Iterations);
+    }
+    if (!ok) {
+      const windowStart =
+        attempt && now - new Date(attempt.window_started_at) < this.config.loginFailureWindowSec * 1000
+          ? attempt.window_started_at
+          : iso(now);
+      const failures = (windowStart === attempt?.window_started_at ? attempt.failure_count : 0) + 1;
+      await this.repo.saveLoginAttempt({
+        identifier_hash: identifierHash,
+        failure_count: failures,
+        window_started_at: windowStart,
+        locked_until:
+          failures >= this.config.loginMaxFailures
+            ? iso(addSec(now, this.config.loginLockSec))
+            : null,
+      });
+      await this.#audit(null, null, 'login_failed', { identifier_hash_prefix: identifierHash.slice(0, 8) });
+      throw generic();
+    }
+    await this.repo.saveLoginAttempt({
+      identifier_hash: identifierHash,
+      failure_count: 0,
+      window_started_at: iso(now),
+      locked_until: null,
+    });
+    await this.#audit(null, null, 'login_succeeded', { user_id: user.id });
+    const session = await this.#issueUserSession(user);
+    return { user: this.#publicUser(user), ...session };
+  }
+
+  async authenticateUser(sessionToken) {
+    if (!sessionToken) throw err.unauthorized();
+    const hash = await this.ports.sha256Hex(sessionToken);
+    const session = await this.repo.getUserSessionByHash(hash);
+    if (!session || session.revoked_at) throw err.unauthorized('세션이 만료되었거나 폐기되었습니다.');
+    if (new Date(session.expires_at) <= this.ports.now()) {
+      throw err.unauthorized('세션이 만료되었습니다. 다시 로그인해 주세요.');
+    }
+    const user = await this.repo.getUserById(session.user_id);
+    if (!user) throw err.unauthorized();
+    return this.#publicUser(user);
+  }
+
+  async logout(sessionToken) {
+    if (!sessionToken) return { ok: true };
+    const hash = await this.ports.sha256Hex(sessionToken);
+    const session = await this.repo.getUserSessionByHash(hash);
+    if (session) {
+      await this.repo.revokeUserSession(session.id, iso(this.ports.now()));
+      await this.#audit(null, null, 'logout', { user_id: session.user_id });
+    }
+    return { ok: true };
+  }
+
+  async listMyRooms(user) {
+    if (!user?.id) throw err.unauthorized();
+    return this.repo.listRoomsForUser(user.id);
+  }
+
+  // 로그인한 사람이 이 방에서 맡은 참가자 행을 찾는다. 없으면 권한 없음.
+  async participantForUser({ user, roomId }) {
+    await this.getRoomOr404(roomId);
+    const participant = await this.repo.getParticipantByUser(roomId, user.id);
+    if (!participant) throw err.forbidden('이 방의 참가자가 아닙니다.');
+    return participant;
+  }
+
   // ---------- 방 ----------
-  async createRoom({ title, ownerName }) {
+  async createRoom({ user, title, ownerName }) {
+    if (!user?.id) throw err.unauthorized('로그인한 사람만 방을 만들 수 있습니다.');
     const now = this.ports.now();
     const room = {
       id: this.ports.newId(),
       title: sanitizeText(title || '에이모아 협업방'),
       owner_participant_id: null,
+      owner_user_id: user.id,
       auto_collab_state: 'idle', // idle | running | stopped
       schema_version: this.config.schemaVersion,
       created_at: iso(now),
@@ -48,7 +217,8 @@ export class AimoaService {
       room_id: room.id,
       kind: 'human',
       role: 'owner',
-      display_name: sanitizeText(ownerName || '방 주인'),
+      user_id: user.id,
+      display_name: sanitizeText(ownerName || user.display_name || '방 주인'),
       status: 'active',
       visible_from_seq: 0,
       last_read_seq: 0,
@@ -58,9 +228,9 @@ export class AimoaService {
     room.owner_participant_id = owner.id;
     await this.repo.insertRoom(room);
     await this.repo.insertParticipant(owner);
-    const session = await this.#issueSession(owner);
-    await this.#audit(room.id, owner.id, 'room_created', {});
-    return { room, owner, sessionToken: session };
+    await this.#audit(room.id, owner.id, 'room_created', { owner_user_id: user.id });
+    // 방 주인 인증은 사람 세션이 맡는다. 참가자 세션을 따로 발급하지 않는다.
+    return { room, owner };
   }
 
   async #issueSession(participant) {
@@ -86,10 +256,23 @@ export class AimoaService {
     return participant;
   }
 
+  // 사람 전용 동작: 로그인한 사람 계정에 결합된 방 주인/관리자만 가능하다.
+  // AI 세션, 계정 없는 사람 초대 참가자는 불가하다 (§5: AI는 초대·권한 변경·
+  // 외부 실행 승인 불가, 방 안 문장은 권한이 아님).
   #requireOwner(participant, room) {
-    if (participant.id !== room.owner_participant_id || participant.status !== 'active') {
-      throw err.forbidden('방 주인만 할 수 있습니다.');
-    }
+    const isManager =
+      participant.room_id === room.id &&
+      participant.kind === 'human' &&
+      participant.user_id &&
+      participant.status === 'active' &&
+      (participant.id === room.owner_participant_id || participant.role === 'admin');
+    if (!isManager) throw err.forbidden('방 주인 또는 관리자만 할 수 있습니다.');
+  }
+
+  async listParticipants({ actor, roomId }) {
+    const room = await this.getRoomOr404(roomId);
+    this.#requireOwner(actor, room);
+    return this.repo.listParticipants(roomId);
   }
 
   async getRoomOr404(roomId) {
@@ -103,6 +286,10 @@ export class AimoaService {
     const room = await this.getRoomOr404(roomId);
     this.#requireOwner(actor, room);
     if (!['ai', 'human'].includes(kind)) throw err.badRequest('kind는 ai 또는 human이어야 합니다.');
+    // 초대로 방 주인/관리자 권한을 줄 수 없다. 관리자 지정은 사람 계정 결합 후 별도 절차.
+    const allowedRoles =
+      kind === 'ai' ? ['ai_participant', 'viewer'] : ['human_participant', 'viewer'];
+    if (!allowedRoles.includes(role)) throw err.badRequest('초대로 줄 수 없는 역할입니다.');
     const now = this.ports.now();
     const token = this.ports.newToken('aim_inv_');
     const invite = {
@@ -183,6 +370,7 @@ export class AimoaService {
       room_id: invite.room_id,
       kind: invite.kind,
       role: invite.role,
+      user_id: null, // 초대 참가자는 사람 계정에 결합되지 않는다
       display_name: invite.display_name,
       // AI 최초 입장은 방 주인 승인 후 (§3 #1). 사람 초대는 즉시 활성.
       status: isAi ? 'pending_approval' : 'active',
