@@ -1,0 +1,20 @@
+{
+  "description": "에이모아 — 여러 실제 AI를 한 방에 초대해 협업하는 작업 공간 (설계 v8.1)",
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "aimoa",
+  "private": true,
+  "scripts": {
+    "db:migrate:local": "wrangler d1 migrations apply aimoa --local",
+    "db:migrate:remote": "wrangler d1 migrations apply aimoa --remote",
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "test": "node --test \"test/*.test.js\""
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

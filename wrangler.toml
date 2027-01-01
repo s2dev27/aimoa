@@ -1,0 +1,28 @@
+# 에이모아 Cloudflare Workers 설정 (설계 v8.1 Cloudflare 균형안)
+# 주소: https://aimoa.s2dev.me (개인 도메인을 처음부터 사용해 이전 시 DNS만 바꾸면
+# 초대 링크가 유지되게 한다 — 설계 §1.4, §6)
+# 실제 배포 전: 아래 D1 database_id를 실제 값으로 교체하고,
+# AIMOA_SERVER_SECRET을 `wrangler secret put AIMOA_SERVER_SECRET`으로 등록할 것.
+# 비밀값을 이 파일에 적지 않는다.
+
+name = "aimoa"
+main = "src/worker.js"
+compatibility_date = "2026-12-17"
+
+# 커스텀 도메인 라우트 (배포 시 활성화됨)
+routes = [
+  { pattern = "aimoa.s2dev.me", custom_domain = true },
+]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "aimoa"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[vars]
+# 비밀값 아님. AIMOA_SERVER_SECRET은 secret으로만 등록한다.
+AIMOA_PUBLIC_ORIGIN = "https://aimoa.s2dev.me"
+
+# Durable Objects(실시간 조정)는 설계 §8 4단계에서 추가한다.
+# D1이 단일 원본이며 DO는 브로드캐스트 조정만 맡는다 (§3 #7).
