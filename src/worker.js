@@ -3,6 +3,10 @@ import { AimoaService } from './core/service.js';
 import { D1Repo } from './adapters/d1/repo.js';
 import { createWebCryptoPorts } from './adapters/webcrypto/ports.js';
 import { createApp } from './http/router.js';
+import { RoomHub, createRealtime } from './realtime/room-hub.js';
+
+// Durable Object 클래스 export (wrangler.toml [[durable_objects.bindings]])
+export { RoomHub };
 
 export default {
   async fetch(request, env) {
@@ -19,6 +23,6 @@ export default {
       // 최초 1인 가입용. 가입 후 `wrangler secret delete AIMOA_BOOTSTRAP_TOKEN` 권장.
       bootstrapToken: env.AIMOA_BOOTSTRAP_TOKEN ?? null,
     });
-    return createApp(service)(request);
+    return createApp(service, createRealtime(env))(request);
   },
 };

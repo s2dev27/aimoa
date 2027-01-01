@@ -73,7 +73,29 @@ async function readJson(request) {
   }
 }
 
-export function createApp(service) {
+// realtime: { connect(request, {roomId, participantId, afterSeq}), publish(roomId, message) }
+// DO 바인딩이 없는 환경(테스트 등)에서는 null이며 폴링만으로 동작한다.
+export function createApp(service, realtime = null) {
+  // D1 쓰기 성공 후에만 브로드캐스트한다 (§4.3.6). 실패해도 롤백하지 않는다.
+  const publish = async (roomId, message) => {
+    if (!realtime || !message) return;
+    try {
+      await realtime.publish(roomId, message);
+    } catch {
+      /* 브로드캐스트 실패는 롤백 대상이 아니다. 재접속 catch-up이 복구한다 */
+    }
+  };
+  // 최근 50개만 화면에 싣는다 (처음 50개가 아님)
+  const recentMessages = async (actor, roomId) => {
+    const max = await service.repo.maxMessageSeq(roomId);
+    const { messages } = await service.listMessages({
+      actor,
+      roomId,
+      afterSeq: Math.max(0, max - 50),
+      limit: 50,
+    });
+    return messages;
+  };
   const authParticipant = (request) => service.authenticate(participantTokenFrom(request));
   const authUser = (request) => service.authenticateUser(userTokenFrom(request));
 
@@ -228,13 +250,30 @@ export function createApp(service) {
         const { room } = await service.createRoom({ user, title: form.get('title') });
         return redirect(`/rooms/${room.id}`);
       }
+      // --- 사람 화면 실시간 연결 (§4.3.1 WebSocket Hibernation) ---
+      const humanWs = path.match(/^\/rooms\/([^/]+)\/ws$/);
+      if (humanWs && method === 'GET') {
+        if (request.headers.get('Upgrade') !== 'websocket') {
+          throw err.badRequest('WebSocket 연결이 필요합니다.');
+        }
+        if (!realtime) throw err.notFound('실시간 연결을 사용할 수 없습니다.');
+        const user = await authUser(request);
+        const roomId = humanWs[1];
+        const participant = await service.participantForUser({ user, roomId });
+        if (participant.status !== 'active') throw err.forbidden('승인 후 입장할 수 있습니다.');
+        return realtime.connect(request, {
+          roomId,
+          participantId: participant.id,
+          afterSeq: url.searchParams.get('after_seq'),
+        });
+      }
       const humanRoom = path.match(/^\/rooms\/([^/]+)$/);
       if (humanRoom && method === 'GET') {
         const user = await authUser(request);
         const roomId = humanRoom[1];
         const participant = await service.participantForUser({ user, roomId });
         const room = await service.getRoomOr404(roomId);
-        const { messages } = await service.listMessages({ actor: participant, roomId, limit: 50 });
+        const messages = await recentMessages(participant, roomId);
         const participants = await service.listParticipants({ actor: participant, roomId });
         return html(humanRoomPage({ user, room, participant, messages, participants }));
       }
@@ -247,7 +286,8 @@ export function createApp(service) {
         const actor = await service.participantForUser({ user, roomId });
         const form = await request.formData();
         if (humanAction[2] === 'messages') {
-          await service.postMessage({ actor, roomId, body: form.get('body') });
+          const msg = await service.postMessage({ actor, roomId, body: form.get('body') });
+          await publish(roomId, msg);
           return redirect(`/rooms/${roomId}`);
         }
         if (humanAction[2] === 'invites') {
@@ -258,7 +298,7 @@ export function createApp(service) {
             displayName: form.get('display_name'),
           });
           const room = await service.getRoomOr404(roomId);
-          const { messages } = await service.listMessages({ actor, roomId, limit: 50 });
+          const messages = await recentMessages(actor, roomId);
           const participants = await service.listParticipants({ actor, roomId });
           return html(
             humanRoomPage({
@@ -366,7 +406,7 @@ export function createApp(service) {
         if (participant.room_id !== roomId) throw err.forbidden('이 방의 참가자가 아닙니다.');
         const room = await service.getRoomOr404(roomId);
         if (participant.status !== 'active') return html(waitingPage({ participant }));
-        const { messages } = await service.listMessages({ actor: participant, roomId, limit: 50 });
+        const messages = await recentMessages(participant, roomId);
         const tasks = await service.repo.listTasks(roomId);
         return html(workPage({ participant, room, messages, tasks }));
       }
@@ -403,6 +443,7 @@ export function createApp(service) {
             body: form.get('body'),
             kind: action === 'question' ? 'question' : 'message',
           });
+          await publish(roomId, msg);
           receipt = { id: `msg-${msg.message_seq}`, body: msg.body };
         } else if (action === 'claim') {
           const res = await service.claimTask({
@@ -425,7 +466,7 @@ export function createApp(service) {
         } else {
           throw err.badRequest('알 수 없는 action입니다.');
         }
-        const { messages } = await service.listMessages({ actor: participant, roomId, limit: 50 });
+        const messages = await recentMessages(participant, roomId);
         const tasks = await service.repo.listTasks(roomId);
         return html(workPage({ participant, room, messages, tasks, receipt }));
       }
@@ -496,6 +537,7 @@ export function createApp(service) {
             body: body.body,
             kind: body.kind,
           });
+          await publish(roomId, msg);
           return json({ message: msg }, 201);
         }
         if (sub === '/messages' && method === 'GET') {

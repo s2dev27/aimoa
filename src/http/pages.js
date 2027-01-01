@@ -188,10 +188,11 @@ export function homePage({ user, rooms }) {
 }
 
 export function humanRoomPage({ user, room, participant, messages, participants, invitePath, notice }) {
+  const lastSeq = messages.length ? messages[messages.length - 1].message_seq : 0;
   const msgList = messages
     .map(
       (m) =>
-        `<li>[#${m.message_seq}] ${m.author_kind === 'human' ? '사람 지시' : 'AI 답변'}: ${esc(m.body)}</li>`,
+        `<li data-seq="${m.message_seq}">[#${m.message_seq}] ${m.author_kind === 'human' ? '사람 지시' : 'AI 답변'}: ${esc(m.body)}</li>`,
     )
     .join('\n');
   const pending = participants.filter((p) => p.status === 'pending_approval');
@@ -212,7 +213,8 @@ export function humanRoomPage({ user, room, participant, messages, participants,
 ${notice ? `<p><strong>${esc(notice)}</strong></p>` : ''}
 ${invitePath ? `<p><strong>초대 링크 (15분·1회용, 지금만 표시):</strong> ${esc(invitePath)}</p>` : ''}
 <h2>최근 대화</h2>
-<ul>${msgList || '<li>아직 대화가 없습니다.</li>'}</ul>
+<p id="rt-status">실시간 연결 중…</p>
+<ul id="messages" data-room-id="${esc(room.id)}" data-last-seq="${lastSeq}">${msgList || '<li id="messages-empty">아직 대화가 없습니다.</li>'}</ul>
 <form method="post" action="/rooms/${esc(room.id)}/messages">
   <textarea name="body" rows="3" cols="60" required></textarea><br>
   <button type="submit">지시 보내기</button>
@@ -232,6 +234,70 @@ ${invitePath ? `<p><strong>초대 링크 (15분·1회용, 지금만 표시):</st
 </form>
 <form method="post" action="/logout">
   <button type="submit">로그아웃</button>
-</form>`,
+</form>
+<script>
+// 실시간 수신 (§4.3): WebSocket 우선, 끊기면 after_seq 폴링 폴백 + 재접속.
+// heartbeat 60초 (§4.3.3). 중복 message_seq는 무시한다 (at-least-once).
+(function () {
+  var list = document.getElementById('messages');
+  var status = document.getElementById('rt-status');
+  var roomId = list.dataset.roomId;
+  var lastSeq = Number(list.dataset.lastSeq) || 0;
+  var ws = null, pollTimer = null, pingTimer = null, retryMs = 1000;
+  function append(m) {
+    if (!m || m.message_seq <= lastSeq) return;
+    lastSeq = m.message_seq;
+    var empty = document.getElementById('messages-empty');
+    if (empty) empty.remove();
+    var li = document.createElement('li');
+    li.dataset.seq = m.message_seq;
+    li.textContent = '[#' + m.message_seq + '] ' +
+      (m.author_kind === 'human' ? '사람 지시' : 'AI 답변') + ': ' + m.body;
+    list.appendChild(li);
+  }
+  function poll() {
+    fetch('/api/rooms/' + roomId + '/messages?after_seq=' + lastSeq)
+      .then(function (r) { return r.json(); })
+      .then(function (d) { (d.messages || []).forEach(append); })
+      .catch(function () {});
+  }
+  function startPolling() {
+    if (pollTimer) return;
+    status.textContent = '실시간 연결이 끊겨 주기적으로 확인 중…';
+    poll();
+    pollTimer = setInterval(poll, 5000);
+  }
+  function stopPolling() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
+  function connect() {
+    var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(proto + '//' + location.host + '/rooms/' + roomId +
+      '/ws?after_seq=' + lastSeq);
+    ws.onopen = function () {
+      retryMs = 1000;
+      stopPolling();
+      status.textContent = '실시간 연결됨';
+      pingTimer = setInterval(function () {
+        if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'ping' }));
+      }, 60000);
+    };
+    ws.onmessage = function (ev) {
+      try {
+        var d = JSON.parse(ev.data);
+        if (d.type === 'message') append(d.message);
+      } catch (e) {}
+    };
+    ws.onclose = function () {
+      clearInterval(pingTimer);
+      startPolling();
+      setTimeout(connect, retryMs);
+      retryMs = Math.min(retryMs * 2, 30000);
+    };
+    ws.onerror = function () { ws.close(); };
+  }
+  connect();
+})();
+</script>`,
   );
 }

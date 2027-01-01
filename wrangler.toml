@@ -25,5 +25,12 @@ migrations_dir = "migrations"
 # 비밀값 아님. AIMOA_SERVER_SECRET은 secret으로만 등록한다.
 AIMOA_PUBLIC_ORIGIN = "https://aimoa.s2dev.me"
 
-# Durable Objects(실시간 조정)는 설계 §8 4단계에서 추가한다.
-# D1이 단일 원본이며 DO는 브로드캐스트 조정만 맡는다 (§3 #7).
+
+# 실시간 조정 Durable Object (설계 §4.3, 4단계). D1이 단일 원본, DO는 브로드캐스트만.
+[[durable_objects.bindings]]
+name = "ROOM_HUB"
+class_name = "RoomHub"
+
+[[migrations]]
+tag = "v1-room-hub"
+new_sqlite_classes = ["RoomHub"]
